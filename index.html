@@ -159,6 +159,7 @@ footer{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1p
   padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
 footer .wrap{display:flex;gap:6px;flex-wrap:wrap}
 footer .btn{flex:1 1 auto}
+@media (max-width:560px){footer .btn{padding:8px 6px;font-size:14px}}
 dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--text);
   width:min(480px,calc(100vw - 24px));padding:16px}
 dialog::backdrop{background:rgba(0,0,0,.45)}
@@ -213,6 +214,7 @@ dialog textarea{min-height:72px;resize:vertical}
     <button class="btn" id="voiceBtn">声</button>
     <button class="btn" id="exportBtn">書き出し</button>
     <button class="btn" id="importBtn">読み込み</button>
+    <button class="btn" id="syncBtn">連動</button>
     <input type="file" id="importFile" accept="application/json,.json" hidden>
   </div>
 </footer>
@@ -239,6 +241,20 @@ dialog textarea{min-height:72px;resize:vertical}
 </dialog>
 
 <dialog id="quizDlg"><div id="quizBox"></div></dialog>
+
+<dialog id="syncDlg">
+  <h2>端末の連動</h2>
+  <p class="note">覚えたチェック・長文の記録を、ほかの端末とそろえます。同じ URL と合言葉を、使う端末それぞれに1回貼ります。</p>
+  <label>URL<input id="syUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>
+  <label>合言葉<input id="syKey" type="password" autocomplete="off"></label>
+  <p class="note" id="syNote"></p>
+  <div class="dlg-actions">
+    <button type="button" class="btn" id="syOff">連動をやめる</button>
+    <span class="sp"></span>
+    <button type="button" class="btn" id="syClose">閉じる</button>
+    <button type="button" class="btn primary" id="sySave">保存してそろえる</button>
+  </div>
+</dialog>
 
 <dialog id="voiceDlg">
   <h2>声の設定</h2>
@@ -267,6 +283,7 @@ dialog textarea{min-height:72px;resize:vertical}
 <script src="pos.js"></script>
 <script src="blank.js"></script>
 <script src="passages.js"></script>
+<script src="sync.js"></script>
 <script>
 'use strict';
 const TYPES = {
@@ -325,15 +342,20 @@ const BASE = {
 };
 
 /* ---------- 保存データ（この端末の中） ---------- */
-function blank(){ return {learned:{}, custom:[], edits:{}, deleted:{}, reading:{}, marks:{}}; }
+function blank(){ return {learned:{}, custom:[], edits:{}, deleted:{}, reading:{}, marks:{}, at:{}}; }   // at は項目ごとの「変えた時刻」（連動用）
 function load(){
   try { return Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); }
   catch(e){ return blank(); }
 }
 let state = load();
-function save(){
+let flatPrev = syncFlat(state);   // 最後に保存したときの中身。変わった項目を見つけるために持つ
+function store(){
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch(e){ alert('保存できませんでした。ブラウザの設定で保存が止められている可能性があります。'); }
+}
+function save(){
+  if (syncStamp(state, flatPrev, Date.now())){ flatPrev = syncFlat(state); queueSync(); }
+  store();
 }
 
 /* ---------- 例文と読み上げ ---------- */
@@ -917,7 +939,7 @@ $('importFile').addEventListener('change', async e => {
   try { d = JSON.parse(await f.text()); } catch(err){ alert('このファイルは読み込めません。'); return; }
   if (!d || typeof d !== 'object' || !Array.isArray(d.custom)){ alert('単語帳のデータではないようです。'); return; }
   if (!confirm('この端末の「覚えた」チェックと追加した内容を、読み込むファイルの内容に置き換えます。よろしいですか？')) return;
-  state = Object.assign(blank(), {learned: d.learned || {}, custom: d.custom, edits: d.edits || {}, deleted: d.deleted || {}, reading: d.reading || {}, marks: d.marks || {}});
+  state = Object.assign(blank(), {learned: d.learned || {}, custom: d.custom, edits: d.edits || {}, deleted: d.deleted || {}, reading: d.reading || {}, marks: d.marks || {}, at: state.at || {}});
   save(); render();
 });
 
@@ -1214,7 +1236,72 @@ $('reading').addEventListener('click', e => {
   renderReading();
 });
 
+/* ---------- 連動（端末の間で記録をそろえる） ---------- */
+// 記録を全部送り、サーバーで合わせたものを受け取る。項目ごとに、後から変えたほうが残る（計算は sync.js）。
+function syncCfg(){
+  try { const c = JSON.parse(localStorage.getItem(KEY + '-sync')); return c && c.url && c.key ? c : null; }
+  catch(e){ return null; }
+}
+const syncSig = s => { const f = syncFlat(s); return JSON.stringify(Object.keys(f).sort().map(k => [k, f[k]])); };
+let syncBusy = false, syncDirty = false, syncTimer = 0, syncErr = '';
+function queueSync(){
+  syncDirty = true;
+  if (!syncCfg()) return;
+  clearTimeout(syncTimer); syncTimer = setTimeout(runSync, 3000);
+}
+async function runSync(){
+  const c = syncCfg();
+  if (!c || syncBusy) return;
+  syncBusy = true; syncDirty = false; clearTimeout(syncTimer);
+  try {
+    let r;
+    try {
+      const res = await fetch(c.url, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'},
+        body: JSON.stringify({key: c.key, app: 'eiken1', items: syncItems(state)})});
+      r = await res.json();
+    } catch(e){ throw new Error('通信できませんでした。URL と電波を確かめてください。'); }
+    if (!r || !r.ok || !syncClean(r.items, Infinity)) throw new Error(r && r.error === 'key' ? '合言葉が違います。' : 'サーバーで失敗しました。');
+    const before = syncSig(state);
+    state = Object.assign(blank(), syncState(syncMerge(syncItems(state), r.items)));
+    flatPrev = syncFlat(state); store();
+    syncErr = ''; setPref('synced', String(Date.now()));
+    if (syncSig(state) !== before) render();
+  } catch(e){ syncErr = e.message; }
+  syncBusy = false;
+  syncNote();
+  if (syncDirty && !syncErr) queueSync();   // 通信の間に変えた分を送る
+}
+function syncNote(){
+  const t = Number(pref('synced', '0'));
+  $('syNote').textContent = !syncCfg() ? 'まだ連動していません。' :
+    syncBusy ? 'そろえています…' :
+    syncErr ? syncErr :
+    t ? '最後にそろえた時刻：' + new Date(t).toLocaleString('ja-JP', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : 'まだそろえていません。';
+  $('syOff').hidden = !syncCfg();
+}
+$('syncBtn').addEventListener('click', () => {
+  const c = syncCfg();
+  $('syUrl').value = c ? c.url : ''; $('syKey').value = c ? c.key : '';
+  syncNote(); $('syncDlg').showModal();
+});
+$('syClose').addEventListener('click', () => $('syncDlg').close());
+$('sySave').addEventListener('click', async () => {
+  const url = $('syUrl').value.trim(), key = $('syKey').value.trim();
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)){ $('syNote').textContent = 'URL は https://script.google.com/macros/s/…/exec の形です。'; return; }
+  if (!key){ $('syNote').textContent = '合言葉を貼ってください。'; return; }
+  try { localStorage.setItem(KEY + '-sync', JSON.stringify({url, key})); } catch(e){}
+  const p = runSync(); syncNote(); await p;
+});
+$('syOff').addEventListener('click', () => {
+  if (!confirm('この端末の連動をやめます。記録はこの端末に残ります。よろしいですか？')) return;
+  try { localStorage.removeItem(KEY + '-sync'); } catch(e){}
+  syncErr = ''; $('syUrl').value = ''; $('syKey').value = ''; syncNote();
+});
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') runSync(); });
+addEventListener('online', runSync);
+
 render();
+runSync();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')){
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
