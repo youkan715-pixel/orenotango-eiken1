@@ -196,6 +196,7 @@ dialog textarea{min-height:72px;resize:vertical}
       <select class="btn" id="accentSel" aria-label="発音"></select>
       <button class="btn" id="posBtn" aria-pressed="false" hidden></button>
       <button class="btn" id="onlyTodo" aria-pressed="false">未習得のみ</button>
+      <button class="btn" id="onlyDone" aria-pressed="false">習得済みのみ</button>
       <button class="btn" id="shuffle" aria-pressed="false">シャッフル</button>
       <button class="btn" id="showAll">全部見せる</button>
       <button class="btn" id="hideAll">全部隠す</button>
@@ -583,7 +584,7 @@ $('spell').addEventListener('click', e => {
 
 /* ---------- 画面の状態 ---------- */
 let page = 'freq';
-let onlyTodo = false, order = null, showAll = false;
+let onlyTodo = false, onlyDone = false, order = null, showAll = false;
 let dir = 'en'; // 'en' = 英語を見て日本語を答える / 'ja' = 日本語を見て英語を答える
 try { if (localStorage.getItem(KEY + '-dir') === 'ja') dir = 'ja'; } catch(e){}
 const revealed = new Set(), collapsed = new Set();
@@ -608,8 +609,8 @@ function groupNames(items){
 }
 // 見出しを品詞にするか（頻出単語・間違えた単語だけ）
 function groupByPos(){ return hasIpa(page) && pref('bypos', 'off') === 'on'; }
-function visible(items){
-  const q = $('q').value.trim().toLowerCase(), byPos = groupByPos(), g = byPos ? '' : $('groupSel').value, t = $('typeSel').value;
+function visible(items, anyGroup){
+  const q = $('q').value.trim().toLowerCase(), byPos = groupByPos(), g = byPos || anyGroup ? '' : $('groupSel').value, t = $('typeSel').value;
   const ps = hasIpa(page) ? $('posSel').value : '', tg = page === 'freq' ? $('tagSel').value : '';
   return items.filter(it =>
     (!g || it.group === g) &&
@@ -617,6 +618,7 @@ function visible(items){
     (page !== 'idioms' || !t || String(it.type) === t) &&
     (!tg || TG[it.en] === tg) &&
     (!onlyTodo || !state.learned[it.id]) &&
+    (!onlyDone || state.learned[it.id]) &&
     (!q || it.en.toLowerCase().includes(q) || it.ja.toLowerCase().includes(q)));
 }
 // 日→英のときのヒント。イディオムは先頭の動詞、それ以外は最初の1文字だけ見せる。
@@ -702,6 +704,7 @@ function render(){
   $('posBtn').setAttribute('aria-pressed', byPos);
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.page === page));
   $('onlyTodo').setAttribute('aria-pressed', onlyTodo);
+  $('onlyDone').setAttribute('aria-pressed', onlyDone);
   $('dirBtn').setAttribute('aria-pressed', dir === 'ja');
   $('dirBtn').textContent = dir === 'ja' ? '日→英' : '英→日';
   $('accentSel').value = accent();
@@ -721,7 +724,7 @@ function render(){
   $('markBtn').hidden = !all.some(it => it.id === (state.marks || {})[page]);
 
   // 絞り込みや並びが変わったら、描いた範囲の記録を捨てる（同じ並びの描き直しでは位置がずれないよう残す）
-  const sig = [page, $('q').value, $('groupSel').value, $('typeSel').value, $('posSel').value, $('tagSel').value, onlyTodo, byPos, order ? order.slice(0, 3).join() : ''].join('|');
+  const sig = [page, $('q').value, $('groupSel').value, $('typeSel').value, $('posSel').value, $('tagSel').value, onlyTodo, onlyDone, byPos, order ? order.slice(0, 3).join() : ''].join('|');
   if (sig !== lazySig){ filled.clear(); lazySig = sig; }
   LAZY.clear();
   let html = '', first = true;
@@ -772,7 +775,9 @@ $('dirBtn').addEventListener('click', () => {
   try { localStorage.setItem(KEY + '-dir', dir); } catch(e){}
   render();
 });
-$('onlyTodo').addEventListener('click', () => { onlyTodo = !onlyTodo; render(); });
+// 「未習得のみ」と「習得済みのみ」は同時に入らない
+$('onlyTodo').addEventListener('click', () => { onlyTodo = !onlyTodo; onlyDone = false; render(); });
+$('onlyDone').addEventListener('click', () => { onlyDone = !onlyDone; onlyTodo = false; render(); });
 $('shuffle').addEventListener('click', () => {
   if (order) order = null;
   else {
@@ -840,7 +845,7 @@ $('list').addEventListener('change', e => {
   const row = e.target.closest('li.row'), c = row.closest('details.group') && row.closest('details.group').querySelector('.cnt');
   row.classList.toggle('learned', on);
   if (c){ const [d, t] = c.textContent.split(' / '); c.textContent = (+d + (on ? 1 : -1)) + ' / ' + t; }
-  if (onlyTodo && on) row.remove();
+  if ((onlyTodo && on) || (onlyDone && !on)) row.remove();
   const all = itemsOf(page);
   $('progress').textContent = '覚えた ' + all.filter(it => state.learned[it.id]).length + ' / ' + all.length + '　表示中 ' + visible(all).length + ' 件';
 });
@@ -965,7 +970,7 @@ $('markBtn').addEventListener('click', () => {
   let row = find();
   if (!row){
     // 絞り込みで隠れているときは、絞り込みを外して探す
-    $('q').value = ''; $('groupSel').value = ''; $('typeSel').value = ''; $('posSel').value = ''; $('tagSel').value = ''; onlyTodo = false;
+    $('q').value = ''; $('groupSel').value = ''; $('typeSel').value = ''; $('posSel').value = ''; $('tagSel').value = ''; onlyTodo = false; onlyDone = false;
     render(); row = find();
   }
   if (!row) return;
@@ -981,9 +986,25 @@ $('markBtn').addEventListener('click', () => {
 const QZ = {list: [], i: 0, right: 0, wrong: [], opts: [], picked: null, pg: ''};
 const mix = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const exOf = it => it.ex || EX[it.id] || '';
+// 単語ページでは、始める前に出題範囲（何語目から何語目まで）を選ぶ。lo・hi はグループの番号。出題は範囲の中からランダム。
+function quizGroups(){ return groupNames(itemsOf('freq')).filter(g => /^\d+〜\d+$/.test(g)); }
+function openQuiz(){
+  if (page !== 'freq' || quizGroups().length < 2){ startQuiz(); return; }
+  const gs = quizGroups(), g = groupByPos() ? -1 : gs.indexOf($('groupSel').value);
+  QZ.lo = g >= 0 ? g : Math.min(+pref('qzlo', 0) || 0, gs.length - 1);
+  QZ.hi = g >= 0 ? g : Math.min(Math.max(+pref('qzhi', gs.length - 1) || 0, QZ.lo), gs.length - 1);
+  QZ.stage = 'setup'; QZ.pg = page; renderQuiz();
+  if (!$('quizDlg').open) $('quizDlg').showModal();
+}
 function startQuiz(){
-  const pool = visible(itemsOf(page)).filter(it => exOf(it) && blankOf(it.en, exOf(it)));
-  if (!pool.length || itemsOf(page).length < 4){ alert('この条件では出題できる語がありません。絞り込みを変えてみてください。'); return; }
+  let pool;
+  if (QZ.stage){
+    const gs = quizGroups().slice(QZ.lo, QZ.hi + 1);
+    pool = visible(itemsOf(page), true).filter(it => gs.includes(it.group));
+  } else pool = visible(itemsOf(page));
+  pool = pool.filter(it => exOf(it) && blankOf(it.en, exOf(it)));
+  if (!pool.length || itemsOf(page).length < 4){ alert('この条件では出題できる語がありません。' + (QZ.stage ? '範囲や、品詞・分野・未習得のみ・習得済みのみの絞り込みを変えてみてください。' : '絞り込みを変えてみてください。')); return; }
+  if (QZ.stage) QZ.stage = 'run';
   Object.assign(QZ, {list: mix(pool).slice(0, 10), i: 0, right: 0, wrong: [], pg: page});
   setQuiz(); if (!$('quizDlg').open) $('quizDlg').showModal();
 }
@@ -1004,10 +1025,17 @@ function renderQuiz(){
   const it = QZ.list[QZ.i], n = QZ.list.length;
   const close = '<button type="button" class="btn sm" data-act="close">閉じる</button>';
   let h;
-  if (!it){
+  if (QZ.stage === 'setup'){
+    const gs = quizGroups(), opt = (k, cur) => gs.map((g, i) => '<option value="' + i + '"' + (i === cur ? ' selected' : '') + '>' + g.split('〜')[k] + ' 語目</option>').join('');
+    h = '<h2><span>4択テスト</span>' + close + '</h2>' +
+      '<label>ここから<select id="qzLo">' + opt(0, QZ.lo) + '</select></label>' +
+      '<label>ここまで<select id="qzHi">' + opt(1, QZ.hi) + '</select></label>' +
+      '<p class="note">この範囲の中からランダムに10問出します。品詞・分野・未習得のみ・習得済みのみの絞り込みはそのまま効きます。</p>' +
+      '<div class="dlg-actions"><button type="button" class="btn" data-act="all">全範囲にする</button><span class="sp"></span><button type="button" class="btn primary" data-act="go">スタート</button></div>';
+  } else if (!it){
     h = '<h2><span>結果</span>' + close + '</h2><p class="rscore">' + n + ' 問中 ' + QZ.right + ' 問 正解</p>' +
       (QZ.wrong.length ? '<h3 class="note">間違えた語</h3><ul class="rlist">' + QZ.wrong.map(w => '<li><b>' + esc(w.en) + '</b><span>' + esc(w.ja) + '</span></li>').join('') + '</ul>' : '<p class="note">全問正解です。</p>') +
-      '<div class="dlg-actions"><span class="sp"></span><button type="button" class="btn primary" data-act="again">別の10問</button></div>';
+      '<div class="dlg-actions"><span class="sp"></span>' + (QZ.stage ? '<button type="button" class="btn" data-act="range">範囲を変える</button>' : '') + '<button type="button" class="btn primary" data-act="again">別の10問</button></div>';
   } else {
     const ex = exOf(it), [a, b] = blankOf(it.en, ex), done = QZ.picked !== null;
     h = '<h2><span>' + (QZ.i + 1) + ' / ' + n + '</span>' + close + '</h2>' +
@@ -1018,13 +1046,23 @@ function renderQuiz(){
         '<div class="dlg-actions">' + (canSpeak ? '<button type="button" class="btn" data-act="say">🔊 例文</button>' : '') + '<span class="sp"></span><button type="button" class="btn primary" data-act="next">' + (QZ.i + 1 < n ? '次へ' : '結果を見る') + '</button></div>' : '');
   }
   $('quizBox').innerHTML = h;
-  const f = $('quizBox').querySelector('[data-act="next"],[data-act="again"]'); if (f) f.focus();
+  const f = $('quizBox').querySelector('[data-act="next"],[data-act="again"],[data-act="go"]'); if (f) f.focus();
 }
-$('quizBtn').addEventListener('click', startQuiz);
+$('quizBtn').addEventListener('click', () => { QZ.stage = ''; openQuiz(); });
+$('quizBox').addEventListener('change', e => {
+  // 始めが終わりを追い越したら、もう一方を合わせる
+  if (e.target.id === 'qzLo'){ QZ.lo = +e.target.value; if (QZ.hi < QZ.lo) QZ.hi = QZ.lo; }
+  else if (e.target.id === 'qzHi'){ QZ.hi = +e.target.value; if (QZ.lo > QZ.hi) QZ.lo = QZ.hi; }
+  else return;
+  renderQuiz();
+});
 $('quizBox').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act, it = QZ.list[QZ.i];
   if (act === 'close'){ $('quizDlg').close(); return; }
+  if (act === 'all'){ QZ.lo = 0; QZ.hi = quizGroups().length - 1; renderQuiz(); return; }
+  if (act === 'range'){ QZ.stage = 'setup'; renderQuiz(); return; }
+  if (act === 'go'){ setPref('qzlo', QZ.lo); setPref('qzhi', QZ.hi); startQuiz(); return; }
   if (act === 'again'){ page = QZ.pg; startQuiz(); return; }
   if (act === 'say'){ speak(exOf(it)); return; }
   if (act === 'pick' && QZ.picked === null){
