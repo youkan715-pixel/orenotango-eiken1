@@ -21,8 +21,19 @@
 }
 *{box-sizing:border-box}
 /* 長文ページ */
-#reading{display:none}
-.reading #reading{display:block}
+#reading,#writing{display:none}
+.reading:not(.writing) #reading{display:block}
+.writing #writing{display:block}
+/* ライティングのページ */
+.wbox{width:100%;min-height:220px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:16px;line-height:1.7;resize:vertical}
+.wcount{font-weight:700;margin:6px 0 0;font-variant-numeric:tabular-nums}
+.wcount.ok{color:var(--done)} .wcount.over{color:var(--warn)}
+.witem{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);padding:10px 0;min-height:44px}
+.witem .res{color:var(--sub);white-space:nowrap;font-size:13px}
+.wlist{margin:6px 0 0;padding-left:20px;line-height:1.7;font-size:15px}
+.wlist li{margin-bottom:4px}
+.wpre{white-space:pre-wrap;font-size:15px;line-height:1.7;margin:6px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.writing .rtext+.rtext{margin-top:12px}
 .reading .tools,.reading .pbar,.reading #list,.reading #addBtn{display:none}
 .rcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
 .rcard h2{margin:0 0 10px;font-size:17px}
@@ -181,6 +192,7 @@ dialog textarea{min-height:72px;resize:vertical}
       <button role="tab" data-page="idioms">句動詞</button>
       <button role="tab" data-page="words">間違えた<wbr>単語</button>
       <button role="tab" data-page="reading">長文</button>
+      <button role="tab" data-page="writing">ライ<wbr>ティング</button>
     </div>
     <div class="tools">
       <input type="search" id="q" placeholder="検索" aria-label="検索">
@@ -207,7 +219,7 @@ dialog textarea{min-height:72px;resize:vertical}
   </div>
 </header>
 
-<main><div class="wrap" id="list"></div><div class="wrap" id="reading"></div></main>
+<main><div class="wrap" id="list"></div><div class="wrap" id="reading"></div><div class="wrap" id="writing"></div></main>
 
 <footer>
   <div class="wrap">
@@ -284,6 +296,8 @@ dialog textarea{min-height:72px;resize:vertical}
 <script src="pos.js"></script>
 <script src="blank.js"></script>
 <script src="passages.js"></script>
+<script src="quiz.js"></script>
+<script src="writing.js"></script>
 <script src="sync.js"></script>
 <script>
 'use strict';
@@ -683,7 +697,12 @@ function rowsHtml(key, all, now){
 // まだ描いていないかたまりの中にあるカードを、先に描いておく
 function fillFor(id){ for (const [k, its] of [...LAZY]) if (its.some(it => it.id === id)){ const u = [...document.querySelectorAll('ul[data-lazy]')].find(x => x.dataset.lazy === k); if (u) fill(u); } }
 function render(){
-  document.documentElement.classList.toggle('reading', page === 'reading');
+  document.documentElement.classList.toggle('reading', page === 'reading' || page === 'writing');
+  document.documentElement.classList.toggle('writing', page === 'writing');
+  if (page === 'writing'){
+    document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.page === page));
+    renderWriting(); return;
+  }
   if (page === 'reading'){
     document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.page === page));
     renderReading(); return;
@@ -757,7 +776,7 @@ function render(){
 /* ---------- 操作 ---------- */
 document.querySelector('.tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  stopReading();
+  stopReading(); wSave(); WR.force = true;
   page = b.dataset.page; order = null; showAll = false;
   $('q').value = ''; $('groupSel').value = ''; $('typeSel').value = ''; $('posSel').value = ''; $('tagSel').value = '';
   render(); window.scrollTo(0, 0);
@@ -982,10 +1001,20 @@ $('markBtn').addEventListener('click', () => {
 });
 
 /* ---------- 4択テスト ---------- */
-// いま絞り込んでいる範囲から10問。カードの例文を空所にし、誤答は同じページ・同じ品詞で順番の近い語から選ぶ。
+// いま絞り込んでいる範囲から10問。誤答は同じページ（範囲を選んだときはその範囲）・同じ品詞で順番の近い語から選ぶ。
+// 問題文は quiz.js（長文の1文と、テスト専用の文）から毎回ランダムに1つ。カードの例文は覚えてしまうので、
+// quiz.js に文がない語（自分で足した語など）だけ例文を空所にする。
 const QZ = {list: [], i: 0, right: 0, wrong: [], opts: [], picked: null, pg: ''};
 const mix = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const exOf = it => it.ex || EX[it.id] || '';
+const QS = typeof QUIZ === 'undefined' ? {} : QUIZ;
+// その語の問題文を1つ選ぶ。返すのは [文, 空所の始まり, 終わり, 和訳]。出せなければ null。
+function quizSent(it){
+  const qs = QS[it.id];
+  if (qs && qs.length) return qs[Math.floor(Math.random() * qs.length)];
+  const ex = exOf(it), b = ex && blankOf(it.en, ex);
+  return b ? [ex, b[0], b[1], ex === EX[it.id] && XJ[it.id] || ''] : null;
+}
 // 単語ページでは、始める前に出題範囲（何語目から何語目まで）を選ぶ。lo・hi はグループの番号。出題は範囲の中からランダム。
 function quizGroups(){ return groupNames(itemsOf('freq')).filter(g => /^\d+〜\d+$/.test(g)); }
 function openQuiz(){
@@ -1002,16 +1031,19 @@ function startQuiz(){
     const gs = quizGroups().slice(QZ.lo, QZ.hi + 1);
     pool = visible(itemsOf(page), true).filter(it => gs.includes(it.group));
   } else pool = visible(itemsOf(page));
-  pool = pool.filter(it => exOf(it) && blankOf(it.en, exOf(it)));
+  pool = pool.filter(it => (QS[it.id] || []).length || (exOf(it) && blankOf(it.en, exOf(it))));
   if (!pool.length || itemsOf(page).length < 4){ alert('この条件では出題できる語がありません。' + (QZ.stage ? '範囲や、品詞・分野・未習得のみ・習得済みのみの絞り込みを変えてみてください。' : '絞り込みを変えてみてください。')); return; }
   if (QZ.stage) QZ.stage = 'run';
   Object.assign(QZ, {list: mix(pool).slice(0, 10), i: 0, right: 0, wrong: [], pg: page});
+  QZ.sents = QZ.list.map(quizSent);
   setQuiz(); if (!$('quizDlg').open) $('quizDlg').showModal();
 }
 function setQuiz(){
   const it = QZ.list[QZ.i];
   if (it){
-    const all = itemsOf(QZ.pg), idx = all.findIndex(x => x.id === it.id), p = posOf(it);
+    // 範囲を選んだときは、選択肢もその範囲の中だけから出す（範囲外の語が混ざると、見覚えのなさで外せてしまう）
+    const gs = QZ.stage ? quizGroups().slice(QZ.lo, QZ.hi + 1) : null;
+    const all = itemsOf(QZ.pg).filter(x => !gs || gs.includes(x.group)), idx = all.findIndex(x => x.id === it.id), p = posOf(it);
     const other = x => x.id !== it.id && x.en.toLowerCase() !== it.en.toLowerCase();
     const alike = x => it.type ? x.type === it.type : !p || [...p].some(c => posOf(x).includes(c));   // 句動詞は同じ型、単語は同じ品詞
     let c = all.filter((x, k) => other(x) && alike(x) && Math.abs(k - idx) <= 200);
@@ -1030,19 +1062,19 @@ function renderQuiz(){
     h = '<h2><span>4択テスト</span>' + close + '</h2>' +
       '<label>ここから<select id="qzLo">' + opt(0, QZ.lo) + '</select></label>' +
       '<label>ここまで<select id="qzHi">' + opt(1, QZ.hi) + '</select></label>' +
-      '<p class="note">この範囲の中からランダムに10問出します。品詞・分野・未習得のみ・習得済みのみの絞り込みはそのまま効きます。</p>' +
+      '<p class="note">この範囲の中からランダムに10問出します。選択肢もこの範囲の語だけです。品詞・分野・未習得のみ・習得済みのみの絞り込みはそのまま効きます。</p>' +
       '<div class="dlg-actions"><button type="button" class="btn" data-act="all">全範囲にする</button><span class="sp"></span><button type="button" class="btn primary" data-act="go">スタート</button></div>';
   } else if (!it){
     h = '<h2><span>結果</span>' + close + '</h2><p class="rscore">' + n + ' 問中 ' + QZ.right + ' 問 正解</p>' +
       (QZ.wrong.length ? '<h3 class="note">間違えた語</h3><ul class="rlist">' + QZ.wrong.map(w => '<li><b>' + esc(w.en) + '</b><span>' + esc(w.ja) + '</span></li>').join('') + '</ul>' : '<p class="note">全問正解です。</p>') +
       '<div class="dlg-actions"><span class="sp"></span>' + (QZ.stage ? '<button type="button" class="btn" data-act="range">範囲を変える</button>' : '') + '<button type="button" class="btn primary" data-act="again">別の10問</button></div>';
   } else {
-    const ex = exOf(it), [a, b] = blankOf(it.en, ex), done = QZ.picked !== null;
+    const [ex, a, b, exja] = QZ.sents[QZ.i], done = QZ.picked !== null;
     h = '<h2><span>' + (QZ.i + 1) + ' / ' + n + '</span>' + close + '</h2>' +
       '<p class="qsent">' + esc(ex.slice(0, a)) + (done ? '<b>' + esc(ex.slice(a, b)) + '</b>' : '(　　　　)') + esc(ex.slice(b)) + '</p>' +
       QZ.opts.map((o, k) => '<button type="button" class="qopt' + (done ? (o.id === it.id ? ' ok' : k === QZ.picked ? ' ng' : '') : '') + '" data-act="pick" data-k="' + k + '"' + (done ? ' disabled' : '') + '>' +
         (k + 1) + '. ' + esc(o.en) + (done ? '<small>' + esc(o.ja) + '</small>' : '') + '</button>').join('') +
-      (done ? '<p class="why">' + (QZ.opts[QZ.picked].id === it.id ? '正解。' : '不正解。正解は ' + esc(it.en) + '。') + (ex === EX[it.id] && XJ[it.id] ? '<br>' + esc(XJ[it.id]) : '') + '</p>' +
+      (done ? '<p class="why">' + (QZ.opts[QZ.picked].id === it.id ? '正解。' : '不正解。正解は ' + esc(it.en) + '。') + (exja ? '<br>' + esc(exja) : '') + '</p>' +
         '<div class="dlg-actions">' + (canSpeak ? '<button type="button" class="btn" data-act="say">🔊 例文</button>' : '') + '<span class="sp"></span><button type="button" class="btn primary" data-act="next">' + (QZ.i + 1 < n ? '次へ' : '結果を見る') + '</button></div>' : '');
   }
   $('quizBox').innerHTML = h;
@@ -1064,7 +1096,7 @@ $('quizBox').addEventListener('click', e => {
   if (act === 'range'){ QZ.stage = 'setup'; renderQuiz(); return; }
   if (act === 'go'){ setPref('qzlo', QZ.lo); setPref('qzhi', QZ.hi); startQuiz(); return; }
   if (act === 'again'){ page = QZ.pg; startQuiz(); return; }
-  if (act === 'say'){ speak(exOf(it)); return; }
+  if (act === 'say'){ speak(QZ.sents[QZ.i][0]); return; }
   if (act === 'pick' && QZ.picked === null){
     QZ.picked = +b.dataset.k;
     if (QZ.opts[QZ.picked].id === it.id) QZ.right++; else QZ.wrong.push(it);
@@ -1272,6 +1304,185 @@ $('reading').addEventListener('click', e => {
     $('rTip').innerHTML = R.tip; return;
   }
   renderReading();
+});
+
+/* ---------- ライティング（要約・意見論述） ---------- */
+// 教材は writing.js。書いた文は state.reading の「w-問題のid」に入れる（長文の記録と同じ道で連動・書き出しに乗る）。
+const WT = typeof WRITING === 'undefined' ? {sums: [], essays: [], phrases: []} : WRITING;
+const RANGE = {sum: [90, 110], essay: [200, 240]};
+const WR = {tab: 'kata', id: '', show: {}, t0: 0, timer: 0, save: 0, open: new Set(), msg: '', auto: null, grading: '', gmsg: ''};
+const wItem = () => WT.sums.find(x => x.id === WR.id) || WT.essays.find(x => x.id === WR.id);
+const wKind = x => WT.sums.includes(x) ? 'sum' : 'essay';
+const wDraft = id => ((state.reading || {})['w-' + id] || {}).text || '';
+const wWords = t => (t.trim().match(/\S+/g) || []).length;
+function wCount(kind, text){
+  const n = wWords(text), [lo, hi] = RANGE[kind];
+  return {cls: n >= lo && n <= hi ? 'ok' : n > hi ? 'over' : '', txt: n + ' 語／' + lo + '〜' + hi + ' 語　' + (n < lo ? 'あと ' + (lo - n) + ' 語' : n > hi ? (n - hi) + ' 語オーバー' : '範囲内')};
+}
+function wSave(){
+  clearTimeout(WR.save); WR.save = 0;
+  const t = $('wText'); if (!t || !WR.id) return;
+  const text = t.value, k = 'w-' + WR.id;
+  if (text === wDraft(WR.id)) return;
+  state.reading = state.reading || {};
+  const fb = (state.reading[k] || {}).fb;   // AIの採点は、答案を直しても残す
+  if (text.trim()) state.reading[k] = Object.assign({text, words: wWords(text), at: Date.now()}, fb ? {fb} : {}); else delete state.reading[k];
+  save();
+}
+// 本文と5語以上続けて同じ所（要約で、言い換えていない所）
+function wCopied(src, text){
+  const a = ' ' + (src.toLowerCase().match(/[a-z0-9'’-]+/g) || []).join(' ') + ' ', b = text.match(/[A-Za-z0-9'’-]+/g) || [], out = [];
+  for (let i = 0; i < b.length;){
+    let j = i; while (j < b.length && a.includes(' ' + b.slice(i, j + 1).join(' ').toLowerCase() + ' ')) j++;
+    if (j - i >= 5){ out.push(b.slice(i, j).join(' ')); i = j; } else i++;
+  }
+  return out;
+}
+// 機械で分かる所だけを調べる。中身のよしあしは見ない。
+function wCheck(x, text){
+  const kind = wKind(x), n = wWords(text), [lo, hi] = RANGE[kind], r = [], add = (ok, t) => r.push([ok, t]);
+  add(n >= lo && n <= hi, '語数は ' + n + ' 語（' + lo + '〜' + hi + ' 語）');
+  const short = text.match(/\b\w+(?:n['’]t|['’](?:re|ve|ll|m))\b/gi) || [];
+  add(!short.length, short.length ? '縮めた形がある：' + [...new Set(short)].join('、') + '（do not のように書く）' : '縮めた形（don\'t など）はない');
+  if (kind === 'sum'){
+    const c = wCopied(x.p.join(' '), text);
+    add(!c.length, c.length ? '本文と5語以上同じ並びがある：' + c.map(s => '「' + s + '」').join('、') : '本文の丸写し（5語以上）はない');
+    const me = /\b(I think|I believe|in my opinion|in my view|I agree|I disagree)\b/i.exec(text);
+    add(!me, me ? '自分の意見が入っている：「' + me[0] + '」（要約には書かない）' : '自分の意見は入っていない');
+  } else {
+    const ps = text.split(/\n+/).filter(s => s.trim()).length;
+    add(ps === 5, '段落は ' + ps + ' つ（序論1・理由3・結論1の5つが目安）');
+    const last = text.trim().split(/\n+/).pop() || '';
+    add(ps > 1 && /\b(conclusion|conclude|sum up|summary|reasons|therefore|overall|light of|consider|account)/i.test(last), '最後の段落に結論の言い方（In conclusion など）');
+  }
+  return r;
+}
+// 生成AIに貼って見てもらうための文
+function wPrompt(x, text){
+  const kind = wKind(x);
+  return '英検1級のライティング（' + (kind === 'sum' ? '英文要約、90〜110語' : '意見論述、200〜240語、理由は3つ') + '）の答案を添削してください。\n' +
+    '「内容・構成・語彙・文法」の4つの観点ごとに、良い所と直す所を日本語で具体的に書いてください。文法や語法の誤りは、元の文と直した文を並べてください。最後に、私の書いた内容を生かした改善版を、語数の範囲内で書いてください。\n\n' +
+    (kind === 'sum' ? '【本文】\n' + x.p.join('\n\n') : '【TOPIC】\n' + x.q) + '\n\n【私の答案（' + wWords(text) + '語）】\n' + text.trim();
+}
+const KATA = '<div class="rcard"><h2>出題の形</h2><ul class="wlist"><li><b>要約</b>：3段落ほどの英文を、自分の言葉で <b>90〜110語</b> にまとめる。</li><li><b>意見論述</b>：TOPIC に対する意見を、<b>理由3つ</b>とともに <b>200〜240語</b>で書く（序論・本論・結論）。</li><li>採点は <b>内容・構成・語彙・文法</b> の4観点。TOPIC の問いに答えていないと、全部の観点が0点になることがある。</li></ul></div>' +
+  '<div class="rcard"><h2>要約の型</h2><ol class="wlist"><li>段落ごとに「一番言いたいこと」を日本語で1行メモする。例・数字・固有名は原則捨てる。</li><li>3つのメモを、つなぎの言葉（However / In response / By contrast）で並べる。</li><li>本文の言い方を変える。語を変える（help → assist）、品詞を変える（rise → an increase）、まとめる（cars and buses → vehicles）、主語を変える。</li><li>語数を数える。多ければ例と修飾を削り、少なければ理由や結果を足す。</li></ol><h3>骨組み（約100語）</h3>' +
+  '<p class="wpre">[話題＋背景。1〜2文・約30語]\nHowever, / In response, [2段落目の要点。1〜2文・約35語]\nNevertheless, / Critics, however, [3段落目の要点。1〜2文・約35語]</p><p class="note">自分の意見や、本文にない情報は書かない。</p></div>' +
+  '<div class="rcard"><h2>意見論述の型</h2><h3>骨組み（約220語）</h3><p class="wpre">[序論 約35語]\nIn recent years, there has been growing debate over [話題]. I believe that [意見] in terms of [A], [B] and [C].\n\n[理由1 約45語]\nFirst and foremost, [理由A]. [なぜか]. For instance, [具体例].\n\n[理由2 約45語]\nIn addition, [理由B]. [なぜか]. As a result, [結果].\n\n[理由3 約45語]\nFinally, [理由C]. [なぜか]. [具体例・反対の場合].\n\n[結論 約35語]\nIn conclusion, given [A], [B] and [C], I am convinced that [意見を言い換える].</p>' +
+  '<ul class="wlist"><li>書く前に、賛成・反対のうち<b>理由が3つ出るほう</b>を選ぶ。本心と違ってよい。</li><li>理由を言うだけで終わらせず、必ず「なぜか」か「例」を1文足す。</li><li>3つの理由が同じ話の言い換えにならないようにする（お金・健康・環境のように軸を変える）。</li><li>結論では序論と同じ文を繰り返さず、言い換える。</li></ul></div>';
+function renderWriting(){
+  const box = $('writing');
+  // 書いている途中に連動の描き直しが来ても、入力欄を作り直さない
+  if (document.activeElement && document.activeElement.id === 'wText' && !WR.force) return;
+  WR.force = false;
+  const x = wItem();
+  if (x){ box.innerHTML = wRunHtml(x); wTick(); return; }
+  const tabs = {kata: '型', sum: '要約', essay: '意見論述', phrase: '表現'};
+  let h = '<div class="rcard"><h2>ライティング</h2><div class="seg">' + Object.keys(tabs).map(k => '<button type="button" class="btn" data-act="tab" data-v="' + k + '" aria-pressed="' + (WR.tab === k) + '">' + tabs[k] + '</button>').join('') + '</div></div>';
+  const row = (y, label) => { const d = (state.reading || {})['w-' + y.id]; return '<button type="button" class="witem" data-act="open" data-v="' + y.id + '"><span>' + label + '</span><span class="res">' + (d ? d.words + ' 語' + (d.fb ? '・' + wTotal(d.fb) + '点' : '') : '未') + '</span></button>'; };
+  if (WR.tab === 'kata') h += KATA;
+  else if (WR.tab === 'sum') h += '<div class="rcard"><h2>要約の問題（' + WT.sums.length + ' 問）</h2><p class="note">20分くらいを目標に、本文を読んで90〜110語で書きます。</p>' + WT.sums.map(y => row(y, esc(y.t))).join('') + '</div>';
+  else if (WR.tab === 'essay') h += '<div class="rcard"><h2>意見論述の問題（' + WT.essays.length + ' 問）</h2><p class="note">25分くらいを目標に、理由を3つ入れて200〜240語で書きます。</p>' + WT.essays.map(y => row(y, '<b>' + esc(y.g) + '</b>　' + esc(y.q))).join('') + '</div>';
+  else h += '<p class="note">日本語を見て英語を言ってから、タップして確かめます。</p>' + WT.phrases.map(([g, l], i) => '<div class="rcard"><h2>' + esc(g) + '</h2>' + l.map(([ja, en, ex], k) => {
+    const id = i + '-' + k, on = WR.open.has(id);
+    return '<button type="button" class="qopt" data-act="phrase" data-v="' + id + '" aria-expanded="' + on + '">' + esc(ja) + (on ? '<small><b>' + esc(en) + '</b></small><small>' + esc(ex) + '</small>' : '') + '</button>' + (on && canSpeak ? '<button type="button" class="say" data-act="sayp" data-v="' + id + '">🔊 例文</button>' : '');
+  }).join('') + '</div>').join('');
+  box.innerHTML = h;
+}
+function wRunHtml(x){
+  const kind = wKind(x), s = WR.show, text = wDraft(x.id), c = wCount(kind, text);
+  const tog = (k, on, off) => '<button type="button" class="btn" data-act="show" data-v="' + k + '" aria-pressed="' + !!s[k] + '">' + (s[k] ? off : on) + '</button>';
+  let h = '<div class="rcard"><h2>' + (kind === 'sum' ? '要約｜' + esc(x.t) : '意見論述｜' + esc(x.g)) + '</h2>' +
+    (kind === 'sum' ? x.p.map(t => '<p class="rtext">' + esc(t) + '</p>').join('') : '<p class="rtext"><b>TOPIC</b><br>' + esc(x.q) + '</p><p class="note">' + esc(x.qj) + '</p>') + '<div class="ractions">' +
+    (kind === 'sum' ? tog('k', '段落の要点', '要点を隠す') + tog('r', '言い換えの例', '言い換えを隠す') : tog('k', '使える理由', '理由を隠す')) + '</div>';
+  if (kind === 'sum'){
+    if (s.k) h += '<ol class="wlist">' + x.k.map(t => '<li>' + esc(t) + '</li>').join('') + '</ol>';
+    if (s.r) h += '<ul class="wlist">' + x.r.map(([a, b]) => '<li>' + esc(a) + '<br>→ <b>' + esc(b) + '</b></li>').join('') + '</ul>';
+  } else if (s.k) h += [['賛成・はい', x.yes], ['反対・いいえ', x.no]].map(([t, l]) => '<h3>' + t + '</h3><ul class="wlist">' + l.map(([en, ja]) => '<li><b>' + esc(en) + '</b><br>' + esc(ja) + '</li>').join('') + '</ul>').join('');
+  h += '</div><div class="rcard"><h2>自分の答案</h2><textarea class="wbox" id="wText" lang="en" spellcheck="false" autocorrect="off" autocomplete="off" aria-label="自分の答案">' + esc(text) + '</textarea>' +
+    '<p class="wcount ' + c.cls + '" id="wCount">' + c.txt + '</p><p class="note"><span id="wTime"></span>書いた文は自動で保存されます。</p>' +
+    '<div class="ractions"><button type="button" class="btn" data-act="timer">' + (WR.t0 ? '時計を止める' : '時間を計る') + '</button><button type="button" class="btn primary" data-act="auto">語数などを確認</button><button type="button" class="btn" data-act="copy">添削用の文をコピー</button></div>' +
+    (WR.auto ? '<ul class="wlist">' + WR.auto.map(([ok, t]) => '<li>' + (ok ? '✅ ' : '⚠️ ') + esc(t) + '</li>').join('') + '</ul><p class="note">機械で分かる所だけを見ています。中身と文法は、模範と比べるか「添削用の文をコピー」を ChatGPT や Claude に貼って見てもらってください。</p>' : '') +
+    (WR.msg ? '<p class="note">' + esc(WR.msg) + '</p>' : '') + '</div>' +
+    '<div class="rcard" id="wFb">' + wFbHtml(x) + '</div>' +
+    '<div class="rcard"><h2>模範</h2><div class="ractions">' + tog('m', '模範を見る', '模範を隠す') + (s.m ? tog('mj', '和訳', '和訳を隠す') : '') + '</div>';
+  if (s.m) h += [].concat(x.m).map(t => '<p class="rtext">' + esc(t) + '</p>').join('') + '<p class="note">' + wWords([].concat(x.m).join(' ')) + ' 語</p>' + (s.mj ? '<p class="rtext">' + esc(x.mj) + '</p>' : '');
+  return h + '</div><div class="ractions"><button type="button" class="btn" data-act="back">一覧へ戻る</button></div>';
+}
+// AIの採点。連動の入口（Apps Script）に答案を送り、Claude の採点を受け取る。キーは入口の側にあり、画面には置かない。
+const W_PARTS = [['content', '内容'], ['structure', '構成'], ['vocab', '語彙'], ['grammar', '文法']];
+const W_ERR = {key: '合言葉が違います。「連動」で確かめてください。', nokey: 'AIのキーがまだ入っていません（Apps Script のスクリプト プロパティ ANTHROPIC_API_KEY）。',
+  aikey: 'AIのキーが違うか、使えなくなっています。', credit: 'APIの残高が足りません。', busy: 'AIが混み合っています。少し待ってもう一度押してください。',
+  bad: '答案が長すぎるか、送れない形です。', ai: 'AIが採点を作れませんでした。もう一度押してください。'};
+const wTotal = fb => W_PARTS.reduce((n, [k]) => n + (Number(fb.scores[k]) || 0), 0);
+function wFbHtml(x){
+  const d = (state.reading || {})['w-' + x.id], fb = d && d.fb, busy = WR.grading === x.id;
+  let h = '<h2>AIの採点</h2><div class="ractions"><button type="button" class="btn primary" data-act="grade"' + (busy ? ' disabled' : '') + '>' + (busy ? '採点しています…（30秒ほど）' : fb ? 'もう一度採点' : 'AIに採点') + '</button></div>' +
+    (WR.gmsg ? '<p class="note" role="status">' + esc(WR.gmsg) + '</p>' : '');
+  if (!fb) return h + (syncCfg() ? '<p class="note">内容・構成・語彙・文法の点の目安、直す所、改善版が出ます。</p>' : '<p class="note">「連動」をつなぐと使えます。</p>');
+  h += '<p class="rtext"><b>' + wTotal(fb) + ' / 32 点</b>（目安）　' + W_PARTS.map(([k, ja]) => ja + ' ' + fb.scores[k]).join('　') + '</p>' +
+    (fb.of !== d.text ? '<p class="note">⚠️ 直す前の答案の採点です。</p>' : '') +
+    '<ul class="wlist">' + W_PARTS.map(([k, ja]) => '<li><b>' + ja + '</b>：' + esc(fb.notes[k]) + '</li>').join('') + '</ul>';
+  if (fb.fixes.length) h += '<h3>直す所</h3><ul class="wlist">' + fb.fixes.map(f => '<li lang="en">' + esc(f.from) + '<br>→ <b>' + esc(f.to) + '</b><br><span lang="ja">' + esc(f.why) + '</span></li>').join('') + '</ul>';
+  h += '<h3>改善版</h3>' + fb.improved.split(/\n+/).filter(t => t.trim()).map(t => '<p class="rtext" lang="en">' + esc(t) + '</p>').join('') + '<p class="note">' + wWords(fb.improved) + ' 語</p>';
+  return h + '<p class="note">英検の公式の採点ではありません。' + new Date(fb.at).toLocaleString('ja-JP', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'}) + ' に採点。</p>';
+}
+// 採点のカードだけ描き直す（書いている途中の入力欄には触らない）。
+function wFbDraw(id){ const el = $('wFb'), x = wItem(); if (el && x && x.id === id && page === 'writing') el.innerHTML = wFbHtml(x); }
+async function wGrade(x, text, c){
+  WR.grading = x.id; WR.gmsg = ''; wFbDraw(x.id);
+  let r = null;
+  try {
+    const res = await fetch(c.url, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'},
+      body: JSON.stringify({key: c.key, app: 'eiken1', action: 'grade', kind: wKind(x), source: wKind(x) === 'sum' ? x.p.join('\n\n') : x.q, text})});
+    r = await res.json();
+  } catch(e){}
+  WR.grading = '';
+  const d = (state.reading || {})['w-' + x.id];
+  if (!r) WR.gmsg = '通信できませんでした。電波を確かめてください。';
+  else if (!r.ok || !r.grade) WR.gmsg = W_ERR[r.error] || 'サーバーで失敗しました。';
+  else if (d){ state.reading['w-' + x.id] = Object.assign({}, d, {fb: Object.assign({}, r.grade, {of: text, at: Date.now()})}); save(); }   // 新しい入れ物にする（連動が変化に気づくように）
+  wFbDraw(x.id);
+}
+function wTick(){
+  const el = $('wTime'); if (!el) return;
+  if (!WR.t0){ el.textContent = ''; return; }
+  const n = Math.floor((Date.now() - WR.t0) / 1000); el.textContent = '経過 ' + Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒　';
+}
+function wStop(){ clearInterval(WR.timer); WR.t0 = 0; }
+$('writing').addEventListener('input', e => {
+  if (e.target.id !== 'wText') return;
+  const c = wCount(wKind(wItem()), e.target.value), el = $('wCount');
+  el.textContent = c.txt; el.className = 'wcount ' + c.cls;
+  clearTimeout(WR.save); WR.save = setTimeout(wSave, 1000);
+});
+$('writing').addEventListener('focusout', e => { if (e.target.id === 'wText') wSave(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) wSave(); });
+$('writing').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act, v = b.dataset.v, x = wItem();
+  wSave(); WR.force = true;
+  if (act === 'tab') WR.tab = v;
+  else if (act === 'open' || act === 'back'){ wStop(); WR.id = act === 'open' ? v : ''; WR.show = {}; WR.auto = null; WR.msg = ''; WR.gmsg = ''; renderWriting(); window.scrollTo(0, 0); return; }
+  else if (act === 'show') WR.show[v] = !WR.show[v];
+  else if (act === 'phrase'){ if (WR.open.has(v)) WR.open.delete(v); else WR.open.add(v); }
+  else if (act === 'sayp'){ const [i, k] = v.split('-'); speak(WT.phrases[i][1][k][2]); return; }
+  else if (act === 'timer'){ if (WR.t0) wStop(); else { WR.t0 = Date.now(); clearInterval(WR.timer); WR.timer = setInterval(wTick, 500); } }
+  else if (act === 'auto'){ WR.msg = ''; WR.auto = wCheck(x, wDraft(x.id)); }
+  else if (act === 'grade'){
+    const t = wDraft(x.id), c = syncCfg();
+    if (WR.grading) return;
+    if (!t.trim() || !c){ WR.gmsg = !c ? '先に「連動」をつないでください。' : '先に答案を書いてください。'; wFbDraw(x.id); return; }
+    wGrade(x, t, c); return;
+  }
+  else if (act === 'copy'){
+    const t = wDraft(x.id);
+    if (!t.trim()){ WR.msg = '先に答案を書いてください。'; renderWriting(); return; }
+    const done = m => { WR.msg = m; WR.force = true; if (page === 'writing' && WR.id === x.id) renderWriting(); };
+    if (navigator.clipboard) navigator.clipboard.writeText(wPrompt(x, t)).then(() => done('コピーしました。ChatGPT や Claude に貼り付けてください。'), () => done('コピーできませんでした。'));
+    else done('この端末ではコピーできませんでした。');
+    return;
+  }
+  renderWriting();
 });
 
 /* ---------- 連動（端末の間で記録をそろえる） ---------- */

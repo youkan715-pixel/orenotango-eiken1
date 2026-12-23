@@ -1,6 +1,6 @@
 // オフライン対応。まず保存済みを返し、裏で新しい版を取りに行く。
-const CACHE = 'eiken1-v9';
-const FILES = ['./', 'index.html', 'data.js', 'examples.js', 'phrasal.js', 'freq.js', 'pos.js', 'blank.js', 'passages.js', 'sync.js', 'dict.txt', 'ipa.txt', 'manifest.json', 'icon.svg', 'icon.png'];
+const CACHE = 'eiken1-v13';
+const FILES = ['./', 'index.html', 'data.js', 'examples.js', 'phrasal.js', 'freq.js', 'pos.js', 'blank.js', 'passages.js', 'quiz.js', 'writing.js', 'sync.js', 'dict.txt', 'ipa.txt', 'manifest.json', 'icon.svg', 'icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
